@@ -2,36 +2,39 @@
   'use strict';
   let current = null;
   let settled = false;
+  let namespace = 'supabase';
 
   function read(key, fallback) {
     try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
     catch (_) { return fallback; }
   }
   function write(key, value) {
-    try { localStorage.setItem(key, JSON.stringify(value)); }
-    catch (_) { /* A Firebase session must work even when caching is unavailable. */ }
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+    catch (_) { return false; }
   }
-  function profileKey(uid) { return 'pasampo_profile:' + uid; }
+  function accountKey(key, uid) { return key + (namespace === 'firebase' ? ':' : ':supabase:') + uid; }
+  function profileKey(uid) { return accountKey('pasampo_profile', uid); }
   function notify(previousUid) {
     window.dispatchEvent(new CustomEvent('pasampo-session-change', {
       detail: { previousUid, uid: current?.uid || null }
     }));
   }
-  function setFirebaseUser(user) {
+  function setSupabaseUser(user, provider = 'supabase') {
+    namespace = provider;
     const previousUid = current?.uid || null;
     settled = true;
     try { localStorage.removeItem('pasampo_user'); } catch (_) {}
     if (!user) {
       current = null;
     } else {
-      const cached = read(profileKey(user.uid), {});
+      const cached = read(profileKey(user.id), {});
       current = {
-        uid: user.uid,
-        name: user.displayName || user.email?.split('@')[0] || 'Pasampo User',
+        uid: user.id,
+        name: String(user.user_metadata?.full_name || user.user_metadata?.name || user.email?.split('@')[0] || 'Pasampo User'),
         email: user.email || '',
-        emailVerified: user.emailVerified === true,
-        phone: user.phoneNumber || cached.phone || '',
-        provider: user.providerData?.[0]?.providerId || 'password',
+        emailVerified: !!user.email_confirmed_at,
+        phone: user.phone || user.user_metadata?.contact_phone || cached.phone || '',
+        provider: user.app_metadata?.provider || 'email',
         verificationStatus: cached.verificationStatus === 'pending' ? 'pending' : 'not_started',
         verificationSubmittedAt: cached.verificationSubmittedAt || null,
         joinedAt: cached.joinedAt || new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
@@ -42,7 +45,16 @@
   window.PasampoSession = {
     get ready() { return settled; },
     getUser() { return current ? { ...current } : null; },
-    setFirebaseUser,
+    setSupabaseUser,
+    setFirebaseUser(user) {
+      setSupabaseUser(user ? {
+        id: user.uid, email: user.email,
+        email_confirmed_at: user.emailVerified ? true : null,
+        phone: user.phoneNumber,
+        user_metadata: { full_name: user.displayName },
+        app_metadata: { provider: user.providerData?.[0]?.providerId || 'password' }
+      } : null, 'firebase');
+    },
     saveProfile(profile) {
       if (!current || profile.uid !== current.uid) return false;
       const saved = {
@@ -56,12 +68,11 @@
       return true;
     },
     read(key, fallback) {
-      return current ? read(key + ':' + current.uid, fallback) : fallback;
+      return current ? read(accountKey(key, current.uid), fallback) : fallback;
     },
     write(key, value) {
       if (!current) return false;
-      write(key + ':' + current.uid, value);
-      return true;
+      return write(accountKey(key, current.uid), value);
     }
   };
 })();
